@@ -1,5 +1,6 @@
 import { poems as curatedPoems } from "./.source/su-shi-chronicle/src/data/poems.js";
 import { places as lifePlaces } from "./.source/su-shi-chronicle/src/data/places.js";
+import { interpretPoem, inferLifeSituations, splitSentences, getContextChips, historicalBackgroundSections } from "./poem-interpreter.js";
 
 const enrichedCorpus = await fetch("/enriched-poems.json").then((response) =>
   response.json()
@@ -49,13 +50,32 @@ const detailedByTitle = new Map(
 
 function normalizeCuratedPoem(poem) {
   const detailed = detailedByTitle.get(titleKey(poem.title));
-  if (detailed) return detailed;
+  if (detailed) {
+    const place = placeMeta.get(detailed.location?.key || poem.placeId);
+    return {
+      ...detailed,
+      situations: detailed.situations || inferLifeSituations(detailed, place, null),
+      contextChips: detailed.contextChips || getContextChips({ ...detailed, year: detailed.year }, place, null)
+    };
+  }
   if (!poem.placeId || !placeMeta.has(poem.placeId)) return null;
 
   const place = placeMeta.get(poem.placeId);
+  const interpreted = interpretPoem(
+    {
+      ...poem,
+      curatedId: poem.id,
+      curatedNote: poem.note,
+      author: "苏轼",
+      lines: poem.paragraphs
+    },
+    place,
+    null
+  );
   return {
     id: `curated-${poem.id}`,
     title: poem.title,
+    author: "苏轼",
     form: poem.type,
     year: poem.year,
     age: poem.year - 1036,
@@ -73,11 +93,13 @@ function normalizeCuratedPoem(poem) {
     image: null,
     lines: poem.paragraphs,
     quote: poem.firstLine,
-    background: poem.note,
-    meaning: "这篇作品的白话解读尚未逐篇校订，当前先展示可靠的原文、系年和创作背景。",
-    subtext: `系年：${poem.dateLabel}。地图地点来自编年名篇资料。`,
-    lifeStage: poem.dateLabel,
-    sourceNote: "编年与地点采用“一蓑烟雨·苏轼编年诗传”整理数据；正式版仍需逐篇与权威年谱、校注本复核。"
+    situations: interpreted.situations,
+    contextChips: interpreted.contextChips,
+    background: interpreted.background,
+    meaning: interpreted.meaning,
+    subtext: interpreted.subtext,
+    lifeStage: interpreted.emotionBadge || poem.dateLabel,
+    sourceNote: `${interpreted.sourceNote} 编年与地点参考“一蓑烟雨·苏轼编年诗传”。`
   };
 }
 
@@ -87,15 +109,32 @@ for (const poem of curatedPoems) {
   if (normalized) mappedByTitle.set(titleKey(normalized.title), normalized);
 }
 for (const poem of detailedPoems) {
-  mappedByTitle.set(titleKey(poem.title), poem);
+  const place = placeMeta.get(poem.location?.key);
+  const histSections = historicalBackgroundSections(poem, place, null);
+  mappedByTitle.set(titleKey(poem.title), {
+    ...poem,
+    situations: poem.situations || inferLifeSituations(poem, place, null),
+    contextChips: poem.contextChips || getContextChips(poem, place, null),
+    background: histSections ? `${poem.background}\n\n${histSections}` : poem.background
+  });
 }
 for (const poem of enrichedCorpus.poems) {
   if (!poem.locationInference || mappedByTitle.has(titleKey(poem.title))) continue;
   const place = placeMeta.get(poem.locationInference.placeId);
   if (!place) continue;
+  const interpreted = interpretPoem(
+    {
+      ...poem,
+      author: "苏轼",
+      lines: poem.lines
+    },
+    place,
+    poem
+  );
   mappedByTitle.set(titleKey(poem.title), {
     id: `inferred-${poem.id}`,
     title: poem.title,
+    author: "苏轼",
     form: poem.type,
     year: poem.year,
     yearStart: poem.dateInference?.start,
@@ -120,13 +159,14 @@ for (const poem of enrichedCorpus.poems) {
     image: null,
     lines: poem.lines,
     quote: poem.firstLine,
-    background: poem.evidence || poem.locationInference.basis,
-    meaning: poem.reading.plain,
-    subtext: `${poem.reading.insight} ${poem.reading.caveat}`,
-    lifeStage: poem.yearLabel || "推定时期",
+    situations: interpreted.situations,
+    contextChips: interpreted.contextChips,
+    background: interpreted.background,
+    meaning: interpreted.meaning,
+    subtext: interpreted.subtext,
+    lifeStage: interpreted.emotionBadge || poem.yearLabel || "推定时期",
     sourceNote:
-      `${poem.locationInference.basis}；地点置信度：${poem.locationInference.confidence}。` +
-      "正文来自开放古诗词语料，推定信息与史实分开展示。"
+      `${interpreted.sourceNote} 地点依据：${poem.locationInference.basis}（${poem.locationInference.confidence} 置信）。`
   });
 }
 const mappedPoems = [...mappedByTitle.values()];
@@ -175,6 +215,7 @@ const elements = {
   meta: document.querySelector("#detail-meta"),
   title: document.querySelector("#detail-title"),
   stage: document.querySelector("#detail-stage"),
+  situations: document.querySelector("#detail-situations"),
   quote: document.querySelector("#detail-quote"),
   meaning: document.querySelector("#detail-meaning"),
   subtext: document.querySelector("#detail-subtext"),
@@ -270,11 +311,14 @@ function poemListItem(poem) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "place-poem-card";
+  const primaryTag = poem.situations?.[0]?.label
+    ? `<span class="place-poem-tag">${poem.situations[0].label}</span>`
+    : "";
   button.innerHTML = `
-    <span class="place-poem-year">${poem.year || (poem.yearStart ? `${poem.yearStart}–${poem.yearEnd}` : "未系年")}</span>
+    <span class="place-poem-year">${poem.year || (poem.yearStart ? `${poem.yearStart}–${poem.yearEnd}` : (poem.author || "未系年"))}</span>
     <span class="place-poem-main">
-      <strong>${poem.title}</strong>
-      <small>${poem.age ? `${poem.age} ${poem.ageType} · ` : ""}${poem.location.site} · ${poem.location.accuracy}</small>
+      <strong>${poem.title}${primaryTag}</strong>
+      <small>${poem.author && poem.author !== "苏轼" ? `${poem.author} · ` : ""}${poem.age ? `${poem.age} ${poem.ageType} · ` : ""}${poem.location.site} · ${poem.location.accuracy}</small>
       <q>${poem.quote}</q>
     </span>
     <span class="place-poem-arrow" aria-hidden="true">›</span>
@@ -298,7 +342,7 @@ function selectPlace(key, moveMap = false) {
   const firstYear = works[0].year ?? works[0].yearStart;
   const lastYear = works[works.length - 1].year ?? works[works.length - 1].yearEnd;
   elements.placeSummary.textContent =
-    `${firstYear}—${lastYear}，含生平推定地点；点击作品查看依据与置信度。`;
+    `${firstYear}—${lastYear}；点开任意一首，看清他当时是什么官、遇上什么事、心里到底在想什么。`;
   elements.placePoems.replaceChildren(...works.map(poemListItem));
   elements.placePanel.classList.add("is-visible");
   elements.hint.classList.add("is-hidden");
@@ -323,7 +367,7 @@ function globalPlaceIcon(place, active = false) {
         <span class="marker-count">${place.poem_count}</span>
         <div class="marker-label">
           <b>${place.historical_name}</b>
-          <small>${place.modern_name} · ${place.poem_count} 首</small>
+          <small>${place.modern_name} · 题名 ${place.title_count} / 正文 ${place.mention_count} / 年谱 ${place.chronology_count}</small>
         </div>
       </div>
     `,
@@ -371,35 +415,74 @@ async function loadGlobalPlaces({ fit = true } = {}) {
     );
   }
   const mappedCount = globalPlaces.reduce((sum, place) => sum + place.poem_count, 0);
+  const precisePlaceCount = globalPlaces.filter((place) => place.level !== "city").length;
   elements.context.innerHTML = `
-    <span class="context-overline">${dynastyNames[currentDynasty]}代 · 明确地名</span>
-    <strong>${globalPlaces.length} 个地点</strong>
-    <span>${mappedCount.toLocaleString()} 条作品地点关联；仅采用题目明示地名</span>
+    <span class="context-overline">${dynastyNames[currentDynasty]}代 · 分层地点关联</span>
+    <strong>${globalPlaces.length} 个地点 · ${precisePlaceCount} 个景点/自然地貌</strong>
+    <span>${mappedCount.toLocaleString()} 条关联；题名为高置信，正文提及为低置信</span>
   `;
   elements.hint.classList.toggle("is-hidden", !globalPlaces.length);
 }
 
 function normalizeGlobalPoem(poem, place) {
-  const lines = poem.body.match(/[^。！？]+[。！？]?/g) || [poem.body];
-  const reading = basicReading(poem);
+  const lines = splitSentences(poem.body);
+  const suShi = poem.author === "苏轼"
+    ? suShiByTitle.get(titleKey(poem.title))
+    : null;
+  const detailed = poem.author === "苏轼"
+    ? detailedByTitle.get(titleKey(poem.title))
+    : null;
+  const curatedMatch = poem.author === "苏轼"
+    ? curatedPoems.find((item) => titleKey(item.title) === titleKey(poem.title))
+    : null;
+  const interpreted = interpretPoem(
+    {
+      ...poem,
+      curatedId: curatedMatch?.id,
+      curatedNote: curatedMatch?.note,
+      lines
+    },
+    place,
+    suShi
+  );
+  const isTitleEvidence = poem.place_source_field === "title";
+  const isChronologyEvidence = poem.place_source_field === "chronology";
+  const relationLabels = {
+    possible_writing_place: "可能创作/行旅地点",
+    subject_place: "题名相关地点",
+    mentioned_place: "正文提及地点"
+  };
+  const precision = place.level === "landmark"
+    ? `景点级 · 约 ±${place.accuracy_m} 米`
+    : place.level === "natural_area"
+      ? `自然地貌范围 · 约 ±${Math.round(place.accuracy_m / 1000)} 公里`
+      : `城市级 · 约 ±${Math.round(place.accuracy_m / 1000)} 公里`;
   return {
     id: poem.id,
     title: poem.title,
     author: poem.author,
     form: genreNames[poem.genre] || poem.genre,
+    year: detailed?.year || curatedMatch?.year || suShi?.year || null,
+    age: detailed?.age || (curatedMatch?.year ? curatedMatch.year - 1036 : suShi?.age) || null,
+    ageType: "虚岁",
     lines,
-    quote: lines[0],
+    quote: detailed?.quote || lines[0],
     location: {
       historical: place.historical_name,
       modern: place.modern_name,
-      site: "题目所指地点",
-      accuracy: "题名高置信 · 城市级示意"
+      site: relationLabels[poem.place_relation] || "作品相关地点",
+      accuracy: `${poem.place_confidence || (isTitleEvidence ? "高" : "低")}置信 · ${precision}`
     },
-    lifeStage: poem.dynasty_raw,
-    meaning: reading.plain,
-    subtext: `${reading.insight} ${reading.caveat}`,
-    background: `作品题目明确提到“${place.historical_name}”相关地名，因此将它关联到此处；这不等于已经证明作品就在该坐标写成。`,
-    sourceNote: `正文来源：${poem.source}。地图坐标取现代城市中心，仅表示作品相关地点。`
+    situations: interpreted.situations,
+    contextChips: interpreted.contextChips,
+    lifeStage: detailed?.lifeStage || interpreted.emotionBadge || poem.dynasty_raw,
+    meaning: detailed?.meaning || interpreted.meaning,
+    subtext: detailed?.subtext || interpreted.subtext,
+    background: detailed?.background || interpreted.background,
+    sourceNote:
+      `${interpreted.sourceNote} 地点证据：${poem.place_evidence || "作品中出现相关地名"}（` +
+      `${relationLabels[poem.place_relation] || poem.place_relation}，来源为` +
+      `${isChronologyEvidence ? "作者年谱" : isTitleEvidence ? "题名" : "正文"}）。`
   };
 }
 
@@ -418,9 +501,14 @@ async function selectGlobalPlace(place, moveMap = false) {
   elements.placeRegion.textContent =
     `${dynastyNames[currentDynasty]} · ${place.modern_name} · ${payload.total} 首作品`;
   elements.placeTitle.textContent = `${place.historical_name}诗词`;
+  const precision = place.level === "landmark"
+    ? `景点级坐标，误差约 ${place.accuracy_m} 米`
+    : place.level === "natural_area"
+      ? `自然地貌范围，误差约 ${Math.round(place.accuracy_m / 1000)} 公里`
+      : `城市级示意，误差约 ${Math.round(place.accuracy_m / 1000)} 公里`;
   elements.placeSummary.textContent = payload.total > 100
-    ? "按语料顺序展示前 100 首；可配合作者、体裁和关键词进一步筛选。"
-    : "地点来自题目中的明确地名；坐标为城市级示意。";
+    ? `展示前 100 首；题名 ${place.title_count}、正文 ${place.mention_count}、年谱 ${place.chronology_count}。${precision}。`
+    : `题名 ${place.title_count}、正文 ${place.mention_count}、年谱 ${place.chronology_count}。${precision}。`;
   elements.placePoems.replaceChildren(...works.map((poem) => {
     const item = poemListItem(poem);
     item.addEventListener("click", () => {
@@ -456,11 +544,25 @@ function fillDetail(poem) {
     `${poem.author || "苏轼"} · ${poem.age ? `${poem.age} 虚岁 · ` : ""}${poem.form}`;
   elements.title.textContent = poem.title;
   elements.stage.textContent = poem.lifeStage || (poem.year ? `${poem.year} 年` : "未系年");
+  elements.situations.replaceChildren(
+    ...(poem.situations || []).map((item) => {
+      const pill = document.createElement("span");
+      pill.className = `situation-tag tone-${item.tone || "nature"}`;
+      pill.textContent = item.label;
+      return pill;
+    }),
+    ...(poem.contextChips || []).map((label) => {
+      const pill = document.createElement("span");
+      pill.className = "situation-tag tone-context";
+      pill.textContent = label;
+      return pill;
+    })
+  );
   elements.quote.textContent = poem.quote || poem.lines[0] || "";
   elements.meaning.textContent = poem.meaning || "这篇作品尚未完成逐篇白话解读。";
   elements.subtext.textContent = poem.subtext || "全集文本已收录，系年、地点与解读将按证据逐步补充。";
   elements.background.textContent = poem.background || "创作背景尚未可靠系定。";
-  elements.source.textContent = `资料说明：${poem.sourceNote || "正文来自开放古诗词语料；待与权威校注本复核。"}`;
+  elements.source.textContent = `${poem.sourceNote || "正文来自开放古诗词语料。"}`;
   elements.lines.innerHTML = poem.lines.map((line) => `<p>${line}</p>`).join("");
 }
 
@@ -551,25 +653,6 @@ function syncTimeline() {
   }
 }
 
-function basicReading(poem) {
-  const text = `${poem.title}${poem.body}`;
-  const themes = [
-    ["悼亡与追忆", /亡|哭|挽|墓|梦|祭|哀|悼/],
-    ["离别与怀人", /送|别|寄|怀|忆|留别|赠/],
-    ["山水与行旅", /山|水|江|湖|溪|海|游|舟|行|登|寺/],
-    ["四时与物候", /春|夏|秋|冬|雪|雨|月|花|梅|竹|荷/],
-    ["仕途与身世", /狱|谪|官|朝|诏|御史|罪|归田/],
-    ["佛道与哲思", /佛|禅|僧|道士|罗汉|观音|经/]
-  ];
-  const theme = themes.find(([, pattern]) => pattern.test(text))?.[0] || "人生感怀";
-  const first = poem.body.match(/[^。！？]+[。！？]?/)?.[0] || poem.body.slice(0, 50);
-  return {
-    plain: `这篇作品从“${first.slice(0, 48)}”写起，主要围绕${theme}展开。可先关注作者怎样从眼前景物或具体事件，转入自己的情绪与判断。`,
-    insight: "用人话说，它不只是记录景物，也是在借景、叙事或用典整理当时的感受。结尾往往是理解全篇态度的关键。",
-    caveat: "这是根据题目与正文关键词生成的基础导读，不替代权威注本的逐句笺释。"
-  };
-}
-
 function corpusItem(poem) {
   const button = document.createElement("button");
   button.type = "button";
@@ -586,21 +669,51 @@ function corpusItem(poem) {
     const suShi = poem.author === "苏轼"
       ? suShiByTitle.get(titleKey(poem.title))
       : null;
-    const reading = suShi?.reading || basicReading(poem);
-    const lines = poem.body.match(/[^。！？]+[。！？]?/g) || [poem.body];
+    const detailed = poem.author === "苏轼"
+      ? detailedByTitle.get(titleKey(poem.title))
+      : null;
+    const curatedMatch = poem.author === "苏轼"
+      ? curatedPoems.find((item) => titleKey(item.title) === titleKey(poem.title))
+      : null;
+    const inferredPlace = suShi?.locationInference?.placeId
+      ? placeMeta.get(suShi.locationInference.placeId)
+      : curatedMatch?.placeId
+        ? placeMeta.get(curatedMatch.placeId)
+        : null;
+    const lines = splitSentences(poem.body);
+    const interpreted = interpretPoem(
+      {
+        ...poem,
+        curatedId: curatedMatch?.id,
+        curatedNote: curatedMatch?.note,
+        lines
+      },
+      inferredPlace,
+      suShi
+    );
     selectPoem(
       {
         id: poem.id,
         title: poem.title,
         author: poem.author,
         form: genreNames[poem.genre] || poem.genre,
+        year: detailed?.year || curatedMatch?.year || suShi?.year || null,
+        age: detailed?.age || (curatedMatch?.year ? curatedMatch.year - 1036 : suShi?.age) || null,
+        ageType: "虚岁",
+        location: detailed?.location || (inferredPlace ? {
+          historical: inferredPlace.name,
+          modern: inferredPlace.modern,
+          site: curatedMatch?.place || inferredPlace.name
+        } : null),
         lines,
-        quote: lines[0],
-        lifeStage: poem.dynasty_raw,
-        meaning: reading.plain,
-        subtext: `${reading.insight} ${reading.caveat}`,
-        background: suShi?.evidence || "当前语料未提供可靠的创作年份与背景。",
-        sourceNote: `正文来源：${poem.source}。无生平或系年证据时不虚构地点。`
+        quote: detailed?.quote || lines[0],
+        situations: interpreted.situations,
+        contextChips: interpreted.contextChips,
+        lifeStage: detailed?.lifeStage || interpreted.emotionBadge || poem.dynasty_raw,
+        meaning: detailed?.meaning || interpreted.meaning,
+        subtext: detailed?.subtext || interpreted.subtext,
+        background: detailed?.background || interpreted.background,
+        sourceNote: detailed?.sourceNote || interpreted.sourceNote
       },
       "corpus"
     );
@@ -690,8 +803,8 @@ function updateCollectionHeader() {
   elements.collectionLabel.textContent =
     `${name}代 · ${selectedAuthor || "全部作者"}`;
   elements.count.textContent = `${dynastyCounts[currentDynasty].toLocaleString()} 篇`;
-  elements.mapTitleKicker.textContent = `${name}代作品库`;
-  elements.mapTitleText.textContent = "作者生平与地点资料持续补充中";
+  elements.mapTitleKicker.textContent = `${name}代诗词地图`;
+  elements.mapTitleText.textContent = "结合生平与诗句线索，读懂此地此情";
 }
 
 for (const place of places) {

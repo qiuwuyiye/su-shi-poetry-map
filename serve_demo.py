@@ -26,6 +26,7 @@ DEFAULT_ASSET_DIR = Path(
 class DemoHandler(SimpleHTTPRequestHandler):
     asset_dir: Path
     tile_cache: dict[tuple[int, int, int], bytes] = {}
+    schema_columns: dict[str, set[str]] = {}
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -46,6 +47,15 @@ class DemoHandler(SimpleHTTPRequestHandler):
         )
         connection.row_factory = sqlite3.Row
         return connection
+
+    def has_column(self, table: str, column: str) -> bool:
+        """Feature-detect enriched schemas so old data-v1 databases still run."""
+        if table not in self.schema_columns:
+            with self.db() as db:
+                self.schema_columns[table] = {
+                    row["name"] for row in db.execute(f"PRAGMA table_info({table})")
+                }
+        return column in self.schema_columns[table]
 
     def send_json(self, payload: object, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -129,11 +139,14 @@ class DemoHandler(SimpleHTTPRequestHandler):
         author = query.get("author", [""])[0]
         genre = query.get("genre", [""])[0]
         place_id = query.get("place_id", [""])[0]
+        relation = query.get("relation", [""])[0]
+        confidence = query.get("confidence", [""])[0]
         keyword = query.get("q", [""])[0].strip()
         limit = min(max(int(query.get("limit", ["30"])[0]), 1), 100)
         offset = max(int(query.get("offset", ["0"])[0]), 0)
         conditions = []
         params: list[object] = []
+        rich_places = self.has_column("poem_places", "relation_type")
         if dynasty:
             conditions.append("p.dynasty = ?")
             params.append(dynasty)
@@ -149,6 +162,18 @@ class DemoHandler(SimpleHTTPRequestHandler):
                 "WHERE pp.poem_id = p.id AND pp.place_id = ?)"
             )
             params.append(place_id)
+        if relation and rich_places:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM poem_places pp "
+                "WHERE pp.poem_id = p.id AND pp.relation_type = ?)"
+            )
+            params.append(relation)
+        if confidence and rich_places:
+            conditions.append(
+                "EXISTS (SELECT 1 FROM poem_places pp "
+                "WHERE pp.poem_id = p.id AND pp.confidence = ?)"
+            )
+            params.append(confidence)
 
         use_fts = len(keyword) >= 3
         if use_fts:
@@ -169,15 +194,36 @@ class DemoHandler(SimpleHTTPRequestHandler):
                 f"SELECT COUNT(*) FROM {source} {where}",
                 params,
             ).fetchone()[0]
+            place_columns = """
+                       , pp.relation_type AS place_relation,
+                       pp.confidence AS place_confidence,
+                       pp.evidence AS place_evidence,
+                       pp.source_field AS place_source_field
+                """ if place_id and rich_places else (
+                """
+                       , 'subject_place' AS place_relation,
+                       pp.confidence AS place_confidence,
+                       pp.evidence AS place_evidence,
+                       'title' AS place_source_field
+                """ if place_id else ""
+            )
+            place_join = (
+                "JOIN poem_places pp ON pp.poem_id = p.id AND pp.place_id = ?"
+                if place_id else ""
+            )
+            row_params = [place_id, *params] if place_id else params
             rows = db.execute(
                 f"""
                 SELECT p.id, p.title, p.author, p.dynasty, p.dynasty_raw,
                        p.genre, p.body, p.source, p.canonical
-                FROM {source} {where}
+                       {place_columns}
+                FROM {source}
+                {place_join}
+                {where}
                 ORDER BY p.canonical DESC, p.rowid
                 LIMIT ? OFFSET ?
                 """,
-                [*params, limit, offset],
+                [*row_params, limit, offset],
             ).fetchall()
         self.send_json(
             {
@@ -193,8 +239,12 @@ class DemoHandler(SimpleHTTPRequestHandler):
         author = query.get("author", [""])[0]
         genre = query.get("genre", [""])[0]
         keyword = query.get("q", [""])[0].strip()
+        relation = query.get("relation", [""])[0]
+        confidence = query.get("confidence", [""])[0]
         conditions = []
         params: list[object] = []
+        rich_places = self.has_column("poem_places", "relation_type")
+        rich_coordinates = self.has_column("places", "level")
         if dynasty:
             conditions.append("p.dynasty = ?")
             params.append(dynasty)
@@ -204,6 +254,12 @@ class DemoHandler(SimpleHTTPRequestHandler):
         if genre:
             conditions.append("p.genre = ?")
             params.append(genre)
+        if relation and rich_places:
+            conditions.append("pp.relation_type = ?")
+            params.append(relation)
+        if confidence and rich_places:
+            conditions.append("pp.confidence = ?")
+            params.append(confidence)
 
         if len(keyword) >= 3:
             conditions.insert(0, "poem_fts MATCH ?")
@@ -217,10 +273,33 @@ class DemoHandler(SimpleHTTPRequestHandler):
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         with self.db() as db:
+            coordinate_columns = (
+                "l.level, l.accuracy_m, l.parent_id"
+                if rich_coordinates
+                else "'city' AS level, 15000 AS accuracy_m, NULL AS parent_id"
+            )
+            evidence_counts = (
+                """
+                       COUNT(DISTINCT CASE WHEN pp.source_field = 'title'
+                                          THEN p.id END) AS title_count,
+                       COUNT(DISTINCT CASE WHEN pp.source_field = 'body'
+                                          THEN p.id END) AS mention_count,
+                       COUNT(DISTINCT CASE WHEN pp.source_field = 'chronology'
+                                          THEN p.id END) AS chronology_count
+                """
+                if rich_places
+                else """
+                       COUNT(DISTINCT p.id) AS title_count,
+                       0 AS mention_count,
+                       0 AS chronology_count
+                """
+            )
             rows = db.execute(
                 f"""
                 SELECT l.id, l.historical_name, l.modern_name, l.lat, l.lng,
-                       COUNT(DISTINCT p.id) AS poem_count
+                       {coordinate_columns},
+                       COUNT(DISTINCT p.id) AS poem_count,
+                       {evidence_counts}
                 FROM {poem_source}
                 JOIN poem_places pp ON pp.poem_id = p.id
                 JOIN places l ON l.id = pp.place_id

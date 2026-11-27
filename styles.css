@@ -766,6 +766,83 @@ button {
   border-radius: 2px;
 }
 
+.situation-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.situation-tags:empty {
+  display: none;
+}
+
+.situation-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  border-radius: 999px;
+  color: var(--jade);
+  background: rgba(70, 105, 92, 0.1);
+  border: 1px solid rgba(70, 105, 92, 0.22);
+}
+
+.situation-tag.tone-exile,
+.situation-tag.tone-grief,
+.situation-tag.tone-health {
+  color: var(--cinnabar-dark);
+  background: rgba(170, 63, 44, 0.09);
+  border-color: rgba(170, 63, 44, 0.24);
+}
+
+.situation-tag.tone-office,
+.situation-tag.tone-nation {
+  color: #6b5324;
+  background: rgba(164, 127, 52, 0.11);
+  border-color: rgba(164, 127, 52, 0.28);
+}
+
+.situation-tag.tone-friend,
+.situation-tag.tone-home {
+  color: #355e50;
+  background: rgba(53, 94, 80, 0.1);
+  border-color: rgba(53, 94, 80, 0.24);
+}
+
+.situation-tag.tone-longing,
+.situation-tag.tone-history {
+  color: #4f5266;
+  background: rgba(79, 82, 102, 0.09);
+  border-color: rgba(79, 82, 102, 0.22);
+}
+
+.situation-tag.tone-context {
+  color: #7a4a21;
+  background: rgba(197, 157, 88, 0.16);
+  border: 1px dashed rgba(164, 110, 45, 0.45);
+  font-weight: 600;
+}
+
+#detail-background {
+  white-space: pre-line;
+}
+
+.place-poem-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  color: var(--cinnabar-dark);
+  font-family: "Source Sans 3", "PingFang SC", sans-serif;
+  font-size: 10px;
+  font-weight: 500;
+  vertical-align: 1px;
+  background: rgba(170, 63, 44, 0.08);
+  border-radius: 999px;
+}
+
 blockquote {
   position: relative;
   margin: 22px 0 20px;
@@ -781,7 +858,13 @@ blockquote {
   display: flex;
   gap: 3px;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--line);
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .tab {

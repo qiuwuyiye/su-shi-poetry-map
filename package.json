@@ -3,6 +3,11 @@
   "private": true,
   "version": "0.1.0",
   "description": "Interactive map demo for Su Shi's poetry",
+  "scripts": {
+    "start": "python3 serve_demo.py",
+    "build:locations": "node scripts/build-enriched-corpus.mjs && python3 scripts/build_place_index.py",
+    "test": "python3 -m unittest discover -s tests && node --check map-app-v2.js && node --check poet-biographies.js && node --check poem-interpreter.js && node --check historical-contexts.js && node --test tests/test_interpreter.mjs"
+  },
   "dependencies": {
     "leaflet": "1.9.4"
   }

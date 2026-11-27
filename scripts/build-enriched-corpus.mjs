@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { noteFor } from "../.source/su-shi-chronicle/src/data/poem-notes.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(
@@ -25,6 +26,22 @@ const placeAliases = [
   ["fengxiang", ["凤翔"]],
   ["meishan", ["眉山", "眉州"]]
 ];
+
+// These words can name multiple places or a person/imaginary site.  A title hit
+// alone is not enough; require chronology compatible with the intended place.
+const ambiguousAliasChecks = {
+  西湖: (poem) =>
+    (poem.year >= 1071 && poem.year <= 1074) ||
+    (poem.year >= 1089 && poem.year <= 1090) ||
+    /杭州|钱塘/.test(poem.title),
+  东坡: (poem) =>
+    (poem.year >= 1080 && poem.year <= 1084) ||
+    poem.phase === "huangzhou",
+  蓬莱: (poem) => poem.year === 1085 || /登州/.test(poem.title),
+  海南: (poem) =>
+    (poem.year >= 1097 && poem.year <= 1100) ||
+    /儋州|儋耳|昌化/.test(poem.title)
+};
 
 const exactYearItinerary = [
   [1037, 1055, "meishan"],
@@ -97,7 +114,11 @@ function inferImages(poem) {
 
 function inferLocation(poem) {
   for (const [placeId, aliases] of placeAliases) {
-    const hit = aliases.find((alias) => poem.title.includes(alias));
+    const hit = aliases.find((alias) => {
+      if (!poem.title.includes(alias)) return false;
+      const check = ambiguousAliasChecks[alias];
+      return !check || check(poem);
+    });
     if (hit) {
       return {
         placeId,
@@ -153,18 +174,39 @@ function inferLocation(poem) {
 }
 
 function buildReading(poem, theme, images) {
-  const opening = (poem.firstLine || "").replace(/\s+/g, "").slice(0, 48);
+  const lines = poem.lines || [];
+  const opening = (poem.firstLine || lines[0] || "").replace(/\s+/g, "").slice(0, 48);
+  const ending = (lines.at(-1) || opening).replace(/\s+/g, "").slice(-48);
   const imageText = images.join("、");
+  const fullText = `${poem.title}${lines.join("")}`;
+  const emotion = /愁|泪|孤|寂|恨|哀|悲/.test(fullText)
+    ? "低回、孤寂或难以排遣"
+    : /笑|喜|乐|醉|清|闲|归/.test(fullText)
+      ? "自适、欣悦或试图放下"
+      : "含蓄而有转折";
+  const themeFocus = {
+    和陶与隐逸: "如何在现实处境中想象退隐与精神自由",
+    悼亡与追忆: "失去、追忆与时间带来的变化",
+    离别与怀人: "人与人的距离以及临别时没有说尽的话",
+    山水与行旅: "空间移动和景物变化怎样牵动内心",
+    四时与物候: "季节与草木变化带出的时间感",
+    饮食与日常: "寻常生活如何被写出滋味与态度",
+    仕途与身世: "个人处境与仕途进退之间的张力",
+    佛道与禅思: "日常经验背后的出世思考与自我安顿",
+    唱和与友情: "诗人与友人的对话、回应和彼此理解",
+    人生感怀: "眼前所见与个人身世之间的联系"
+  }[theme];
   return {
     theme,
     images,
     plain:
-      `这篇${poem.type}以“${opening}”起笔，主要写${theme}。` +
-      `先抓住${imageText}这些意象：它们既是眼前所见，也承载着苏轼当时的情绪与处境。`,
+      `作品从“${opening}”起笔，主题更接近${theme}。` +
+      `可以先抓住${imageText}，观察这些意象怎样呈现${themeFocus}。`,
     insight:
-      `用人话说，苏轼不是只在描摹景物，而是在借${imageText}` +
-      `整理自己的感受。阅读时可留意景物如何从外部环境转向内心，以及结尾怎样完成转折或自我宽解。`,
-    caveat: "这是基于题目、首句和关键词生成的基础导读，不替代权威注本的逐句笺释。"
+      `整体情绪显得${emotion}。结尾落在“${ending}”，` +
+      "可留意它是继续开篇的情绪，还是把视线转向更开阔的判断。",
+    caveat:
+      "以上为根据题目、正文结构和意象生成的基础导读，不是逐篇学术校注；典故与深层语义仍需权威注本支持。"
   };
 }
 
@@ -178,6 +220,7 @@ const poems = source.poems.map((poem) => {
   return {
     ...poem,
     age: poem.year ? poem.year - 1036 : null,
+    historicalNote: noteFor(poem),
     locationInference,
     dateInference: poem.year
       ? { start: poem.year, end: poem.year, confidence: "high" }
