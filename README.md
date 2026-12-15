@@ -76,10 +76,10 @@ python3 scripts/build_global_corpus_db.py
 启动服务：
 
 ```bash
-python3 serve_demo.py
+python3 serve_demo.py --port 8766
 ```
 
-打开 <http://127.0.0.1:8765>。
+打开 <http://127.0.0.1:8766>。工作区中 8765 留给 Paper Diary；单独运行、不传 `--port` 时仍默认使用 8765。
 
 只重建地点索引（不会重建约 900MB 的正文数据库）：
 
@@ -88,10 +88,10 @@ python3 scripts/build_place_index.py
 python3 -m unittest discover -s tests
 ```
 
-使用专门的本地服务器，是因为 Cursor 生成的图片位于会话资源目录；`serve_demo.py` 会将网页和配图映射到同一地址下。若资源目录改变：
+两幅既有配图位于 `assets/poems/`，服务保持原 `/generated-assets/` 访问地址，不再依赖特定机器的 Cursor 会话目录。若要指定其他配图目录：
 
 ```bash
-POETRY_MAP_ASSET_DIR=/path/to/assets python3 serve_demo.py
+POETRY_MAP_ASSET_DIR=/path/to/assets python3 serve_demo.py --port 8766
 ```
 
 `corpus.db` 是约 912MB 的生成产物，不纳入 Git 历史；`.source/shiyun-corpus` 同样不入库。仓库只保存应用代码、苏轼专题数据和可复现的构建脚本。

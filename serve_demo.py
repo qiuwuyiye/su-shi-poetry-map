@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
@@ -17,10 +18,8 @@ from urllib.request import Request, urlopen
 
 DEMO_DIR = Path(__file__).resolve().parent
 CORPUS_DB = DEMO_DIR / "corpus.db"
-DEFAULT_ASSET_DIR = Path(
-    "/Users/liping/.cursor/projects/"
-    "Users-liping-Documents-Work-lemnali-agent/assets"
-)
+STATIC_DIR = Path(os.environ.get("POETRY_MAP_STATIC_DIR", DEMO_DIR))
+DEFAULT_ASSET_DIR = STATIC_DIR / "assets" / "poems"
 
 
 class DemoHandler(SimpleHTTPRequestHandler):
@@ -351,9 +350,9 @@ class DemoHandler(SimpleHTTPRequestHandler):
         clean_path = unquote(urlparse(path).path)
         if clean_path.startswith("/generated-assets/"):
             filename = Path(clean_path).name
-            return str(self.asset_dir / filename)
-        relative = clean_path.lstrip("/") or "index.html"
-        return str(DEMO_DIR / relative)
+            if filename and filename not in (".", ".."):
+                return str(self.asset_dir / filename)
+        return super().translate_path(path)
 
     def end_headers(self) -> None:
         if not self.path.startswith("/tiles/"):
@@ -372,8 +371,10 @@ def main() -> None:
     args = parser.parse_args()
 
     DemoHandler.asset_dir = args.asset_dir.expanduser().resolve()
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), DemoHandler)
-    print(f"苏轼诗词地图：http://127.0.0.1:{args.port}", flush=True)
+    host = os.environ.get("POETRY_MAP_HOST", "127.0.0.1")
+    handler = partial(DemoHandler, directory=str(STATIC_DIR))
+    server = ThreadingHTTPServer((host, args.port), handler)
+    print(f"苏轼诗词地图：http://{host}:{args.port}", flush=True)
     print(f"配图目录：{DemoHandler.asset_dir}", flush=True)
     try:
         server.serve_forever()

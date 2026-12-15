@@ -1,0 +1,10 @@
+.git
+.source/shiyun-corpus
+.source/su-shi-chronicle/.git
+node_modules
+corpus.db*
+.image-cache
+.pycache
+__pycache__
+.env*
+render-*.png
