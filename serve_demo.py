@@ -315,11 +315,11 @@ class DemoHandler(SimpleHTTPRequestHandler):
         tile = self.tile_cache.get(cache_key)
         if tile is None:
             sources = [
-                f"https://tile.openstreetmap.org/{zoom}/{x}/{y}.png",
                 (
                     "https://server.arcgisonline.com/ArcGIS/rest/services/"
                     f"World_Topo_Map/MapServer/tile/{zoom}/{y}/{x}"
                 ),
+                f"https://tile.openstreetmap.org/{zoom}/{x}/{y}.png",
             ]
             for source in sources:
                 try:
@@ -327,7 +327,7 @@ class DemoHandler(SimpleHTTPRequestHandler):
                         source,
                         headers={"User-Agent": "SuShiPoetryMapDemo/1.0"},
                     )
-                    with urlopen(request, timeout=8) as response:
+                    with urlopen(request, timeout=5) as response:
                         tile = response.read()
                     if tile:
                         self.tile_cache[cache_key] = tile
