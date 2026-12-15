@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+from io import BytesIO
 import json
 import os
 import re
 import sqlite3
-from functools import partial
+from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
@@ -24,8 +26,35 @@ DEFAULT_ASSET_DIR = STATIC_DIR / "assets" / "poems"
 
 class DemoHandler(SimpleHTTPRequestHandler):
     asset_dir: Path
-    tile_cache: dict[tuple[int, int, int], bytes] = {}
     schema_columns: dict[str, set[str]] = {}
+
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def compressed_asset(path: Path, mtime_ns: int) -> bytes:
+        # The modification time in the cache key invalidates edits in local mode.
+        return gzip.compress(path.read_bytes(), compresslevel=6)
+
+    def send_head(self):
+        path = Path(self.translate_path(self.path))
+        if path.suffix not in {".js", ".css", ".json"} or not path.is_file():
+            return super().send_head()
+        encodings = self.headers.get("Accept-Encoding", "").lower().split(",")
+        if "gzip" not in (s.strip() for s in encodings):
+            return super().send_head()
+        stat = path.stat()
+        modified = self.date_time_string(stat.st_mtime)
+        if self.headers.get("If-Modified-Since") == modified:
+            self.send_response(304)
+            self.end_headers()
+            return None
+        body = self.compressed_asset(path, stat.st_mtime_ns)
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(str(path)))
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Last-Modified", modified)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        return BytesIO(body)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -310,37 +339,42 @@ class DemoHandler(SimpleHTTPRequestHandler):
             ).fetchall()
         self.send_json({"items": [dict(row) for row in rows]})
 
-    def serve_map_tile(self, zoom: int, x: int, y: int) -> None:
-        cache_key = (zoom, x, y)
-        tile = self.tile_cache.get(cache_key)
-        if tile is None:
-            sources = [
-                (
-                    "https://server.arcgisonline.com/ArcGIS/rest/services/"
-                    f"World_Topo_Map/MapServer/tile/{zoom}/{y}/{x}"
-                ),
-                f"https://tile.openstreetmap.org/{zoom}/{x}/{y}.png",
-            ]
-            for source in sources:
-                try:
-                    request = Request(
-                        source,
-                        headers={"User-Agent": "SuShiPoetryMapDemo/1.0"},
-                    )
-                    with urlopen(request, timeout=5) as response:
-                        tile = response.read()
-                    if tile:
-                        self.tile_cache[cache_key] = tile
-                        break
-                except (OSError, URLError):
+    @staticmethod
+    @lru_cache(maxsize=512)
+    def fetch_tile(zoom: int, x: int, y: int) -> tuple[str, bytes]:
+        sources = [
+            "https://server.arcgisonline.com/ArcGIS/rest/services/"
+            f"World_Topo_Map/MapServer/tile/{zoom}/{y}/{x}",
+            f"https://tile.openstreetmap.org/{zoom}/{x}/{y}.png",
+        ]
+        for source in sources:
+            try:
+                request = Request(source, headers={"User-Agent": "SuShiPoetryMap/1.0 (abracadabra.wang)"})
+                with urlopen(request, timeout=4) as response:
+                    tile = response.read(512 * 1024 + 1)
+                if len(tile) > 512 * 1024:
                     continue
+                if tile.startswith(b"\xff\xd8\xff"):
+                    return "image/jpeg", tile
+                if tile.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return "image/png", tile
+            except (OSError, URLError):
+                continue
+        # Exceptions are not cached: another request can recover after an outage.
+        raise OSError("Tile unavailable")
 
-        if not tile:
-            self.send_error(502, "地图瓦片暂时不可用")
+    def serve_map_tile(self, zoom: int, x: int, y: int) -> None:
+        if zoom > 19 or max(x, y) >= 1 << zoom:
+            self.send_error(404)
+            return
+        try:
+            mime, tile = self.fetch_tile(zoom, x, y)
+        except OSError:
+            self.send_error(502, "Map tile unavailable")
             return
 
         self.send_response(200)
-        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(tile)))
         self.send_header("Cache-Control", "public, max-age=86400")
         self.end_headers()
@@ -355,6 +389,8 @@ class DemoHandler(SimpleHTTPRequestHandler):
         return super().translate_path(path)
 
     def end_headers(self) -> None:
+        if urlparse(self.path).path.endswith((".js", ".css", ".json")):
+            self.send_header("Vary", "Accept-Encoding")
         if not self.path.startswith("/tiles/"):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()

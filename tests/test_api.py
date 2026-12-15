@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import sqlite3
 import sys
 import tempfile
 import threading
 import unittest
+from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +53,8 @@ class OldSchemaApiTests(unittest.TestCase):
         self.original_db = serve_demo.CORPUS_DB
         serve_demo.CORPUS_DB = self.db_path
         serve_demo.DemoHandler.schema_columns = {}
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), serve_demo.DemoHandler)
+        handler = partial(serve_demo.DemoHandler, directory=self.temp_dir.name)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
@@ -67,6 +70,20 @@ class OldSchemaApiTests(unittest.TestCase):
     def get_json(self, path: str) -> dict:
         with urlopen(f"{self.base}{path}", timeout=2) as response:
             return json.load(response)
+
+    def test_enrichment_can_load_compressed_or_plain(self) -> None:
+        path = Path(self.temp_dir.name) / "enriched-poems.json"
+        data = json.dumps({"poems": ["明月几时有"] * 100}).encode()
+        path.write_bytes(data)
+        url = f"{self.base}/{path.name}"
+        with urlopen(Request(url, headers={"Accept-Encoding": "br, gzip"}), timeout=2) as response:
+            self.assertEqual(response.headers["Content-Encoding"], "gzip")
+            self.assertEqual(response.headers["Vary"], "Accept-Encoding")
+            self.assertLess(int(response.headers["Content-Length"]), len(data))
+            self.assertEqual(gzip.decompress(response.read()), data)
+        with urlopen(url, timeout=2) as response:
+            self.assertIsNone(response.headers.get("Content-Encoding"))
+            self.assertEqual(response.read(), data)
 
     def test_old_schema_places_get_safe_defaults(self) -> None:
         place = self.get_json("/api/places?dynasty=tang")["items"][0]

@@ -2,9 +2,8 @@ import { poems as curatedPoems } from "./.source/su-shi-chronicle/src/data/poems
 import { places as lifePlaces } from "./.source/su-shi-chronicle/src/data/places.js";
 import { interpretPoem, inferLifeSituations, splitSentences, getContextChips, historicalBackgroundSections } from "./poem-interpreter.js";
 
-const enrichedCorpus = await fetch("./enriched-poems.json").then((response) =>
-  response.json()
-);
+let enrichedCorpus = { poems: [] };
+let enrichmentFailed = false;
 const hasBackend = await fetch("/api/stats", { cache: "no-store" })
   .then((response) => response.ok && (response.headers.get("content-type") || "").includes("application/json"))
   .catch(() => false);
@@ -39,9 +38,7 @@ const dynastyCounts = {
 };
 const genreKeys = { 全部: "", 诗: "shi", 词: "ci", 曲: "qu" };
 const genreNames = { shi: "诗", ci: "词", qu: "曲" };
-const suShiByTitle = new Map(
-  enrichedCorpus.poems.map((poem) => [titleKey(poem.title), poem])
-);
+const suShiByTitle = new Map();
 
 function titleKey(title) {
   return title.replace(/[·・\s（）()]/g, "");
@@ -121,10 +118,10 @@ for (const poem of detailedPoems) {
     background: histSections ? `${poem.background}\n\n${histSections}` : poem.background
   });
 }
-for (const poem of enrichedCorpus.poems) {
-  if (!poem.locationInference || mappedByTitle.has(titleKey(poem.title))) continue;
+function addInferredPoem(poem) {
+  if (!poem.locationInference || mappedByTitle.has(titleKey(poem.title))) return;
   const place = placeMeta.get(poem.locationInference.placeId);
-  if (!place) continue;
+  if (!place) return;
   const interpreted = interpretPoem(
     {
       ...poem,
@@ -172,10 +169,8 @@ for (const poem of enrichedCorpus.poems) {
       `${interpreted.sourceNote} 地点依据：${poem.locationInference.basis}（${poem.locationInference.confidence} 置信）。`
   });
 }
-const mappedPoems = [...mappedByTitle.values()];
-
 const placeMap = new Map();
-for (const poem of mappedPoems) {
+function groupPoem(poem) {
   const key = poem.location.key || poem.location.modern;
   if (!placeMap.has(key)) {
     const meta = placeMeta.get(key);
@@ -191,12 +186,7 @@ for (const poem of mappedPoems) {
   }
   placeMap.get(key).poems.push(poem);
 }
-const places = [...placeMap.values()];
-places.forEach((place) =>
-  place.poems.sort(
-    (a, b) => (a.year ?? a.yearStart ?? 9999) - (b.year ?? b.yearStart ?? 9999)
-  )
-);
+let places = [];
 
 const elements = {
   count: document.querySelector("#poem-count"),
@@ -248,8 +238,6 @@ const elements = {
   resetTime: document.querySelector("#reset-time")
 };
 
-elements.count.textContent = `全集 3,165 · 地图 ${mappedPoems.length}`;
-
 const map = L.map("map", {
   zoomControl: false,
   minZoom: 3,
@@ -259,15 +247,51 @@ const map = L.map("map", {
 L.control.zoom({ position: "bottomright" }).addTo(map);
 const globalMarkerLayer = L.layerGroup().addTo(map);
 
-const tileTemplate = hasBackend
-  ? "/tiles/{z}/{x}/{y}.png"
-  : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}";
-const baseTiles = L.tileLayer(tileTemplate, {
-  maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors · Esri World Topo'
+// The user's network and the server's network can reach different providers.
+// Fetch directly first so a slow upstream cannot stall every tile in the tunnel.
+const ResilientTiles = L.TileLayer.extend({
+  createTile(coords, done) {
+    const image = document.createElement("img");
+    image.alt = "";
+    let timer;
+    const finish = error => {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+      done(error, image);
+    };
+    const fallback = () => {
+      clearTimeout(timer);
+      const path = `${coords.z}/${coords.x}/${coords.y}.png`;
+      const tryDirectOSM = () => {
+        image.onerror = finish;
+        image.src = `https://tile.openstreetmap.org/${path}`;
+      };
+      if (!hasBackend) return tryDirectOSM();
+      // The cloud connection can also fail for individual tiles.
+      image.onerror = tryDirectOSM;
+      image.src = `/tiles/${path}`;
+    };
+    image.onload = () => finish(null);
+    image.onerror = fallback;
+    timer = setTimeout(fallback, 3500);
+    image.cancelRequest = () => {
+      clearTimeout(timer);
+      image.onload = image.onerror = null;
+    };
+    image.src = this.getTileUrl(coords);
+    return image;
+  }
 });
-baseTiles.on("load", () => elements.mapError.classList.remove("is-visible"));
-baseTiles.on("tileerror", () => elements.mapError.classList.add("is-visible"));
+const baseTiles = new ResilientTiles("https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}", {
+  maxZoom: 19,
+  attribution: 'Esri World Topo · &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>'
+});
+baseTiles.on("tileunload", ({tile}) => tile.cancelRequest?.());
+baseTiles.on("tileload", () => elements.mapError.classList.remove("is-visible"));
+baseTiles.on("load", () => {
+  const visible = [...baseTiles.getContainer().querySelectorAll("img")];
+  elements.mapError.classList.toggle("is-visible", visible.length > 0 && !visible.some(img => img.naturalWidth));
+});
 baseTiles.addTo(map);
 
 function filteredPoems(place) {
@@ -612,8 +636,12 @@ function showAllLocations() {
     elements.hint.classList.add("is-hidden");
     return;
   }
+  renderOverview(true);
+}
+
+function renderOverview(fitBounds) {
   const activePlaces = places.filter((place) => filteredPoems(place).length);
-  if (activePlaces.length) {
+  if (fitBounds && activePlaces.length) {
     map.fitBounds(
       L.latLngBounds(activePlaces.map((place) => [place.lat, place.lng])),
       {
@@ -754,6 +782,11 @@ async function renderCorpus({ append = false } = {}) {
       if (globalMode && !append) loadGlobalPlaces();
       return;
     }
+    if (!enrichedCorpus.poems.length) {
+      elements.corpusCount.textContent = enrichmentFailed ? "全集加载失败，请刷新重试" : "正在加载苏轼全集…";
+      elements.corpusMore.hidden = true;
+      return;
+    }
     const matched = enrichedCorpus.poems.filter((item) => {
       if (corpusType !== "全部" && item.type !== corpusType) return false;
       if (!query) return true;
@@ -864,7 +897,7 @@ async function openCorpus() {
 function updateCollectionHeader() {
   if (currentDynasty === "song" && !globalMode) {
     elements.collectionLabel.textContent = "北宋 · 苏轼诗词地图";
-    elements.count.textContent = `全集 3,165 · 地图 ${mappedPoems.length}`;
+    elements.count.textContent = `全集 3,165 · 地图 ${mappedByTitle.size}`;
     elements.mapTitleKicker.textContent = "中国东部 · 公元 1037—1101";
     elements.mapTitleText.textContent = "沿着行迹，阅读苏轼的一生";
     return;
@@ -877,19 +910,7 @@ function updateCollectionHeader() {
   elements.mapTitleText.textContent = "结合生平与诗句线索，读懂此地此情";
 }
 
-for (const place of places) {
-  const marker = L.marker([place.lat, place.lng], {
-    icon: placeIcon(place),
-    title: `${place.title}诗词`
-  }).addTo(map);
-  marker.on("click", () => selectPlace(place.key, true));
-  markerByPlace.set(place.key, marker);
-}
-
-const chronologicalPlaces = lifePlaces
-  .filter((place) => placeMap.has(place.id))
-  .map((place) => [place.lat, place.lon]);
-L.polyline(chronologicalPlaces, {
+const itinerary = L.polyline([], {
   color: "#973d2c",
   weight: 2,
   opacity: 0.42,
@@ -897,6 +918,28 @@ L.polyline(chronologicalPlaces, {
   lineCap: "round",
   interactive: false
 }).addTo(map);
+
+function refreshLocations() {
+  placeMap.clear();
+  for (const poem of mappedByTitle.values()) groupPoem(poem);
+  places = [...placeMap.values()];
+  for (const place of places) {
+    place.poems.sort(
+      (a, b) => (a.year ?? a.yearStart ?? 9999) - (b.year ?? b.yearStart ?? 9999)
+    );
+    if (markerByPlace.has(place.key)) continue;
+    const marker = L.marker([place.lat, place.lng], {
+      icon: placeIcon(place),
+      title: `${place.title}诗词`
+    });
+    marker.on("click", () => selectPlace(place.key, true));
+    markerByPlace.set(place.key, marker);
+  }
+  itinerary.setLatLngs(lifePlaces
+    .filter((place) => placeMap.has(place.id))
+    .map((place) => [place.lat, place.lon]));
+  updateCollectionHeader();
+}
 
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => setActiveTab(tab.dataset.tab));
@@ -965,4 +1008,35 @@ elements.resetTime.addEventListener("click", () => {
   syncTimeline();
 });
 
+// Render the curated route first. The larger enrichment file is not needed
+// for the base map or for a search against the SQLite backend.
+refreshLocations();
 syncTimeline();
+
+async function loadEnrichment() {
+  try {
+    const response = await fetch("./enriched-poems.json", { priority: "low" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    enrichedCorpus = await response.json();
+  } catch (error) {
+    enrichmentFailed = true;
+    console.warn("苏轼全集加载失败，保留精选地图", error);
+    if (!hasBackend) elements.corpusCount.textContent = "全集加载失败，请刷新重试";
+    return;
+  }
+  for (const poem of enrichedCorpus.poems) {
+    suShiByTitle.set(titleKey(poem.title), poem);
+    addInferredPoem(poem);
+  }
+  refreshLocations();
+  updatePlaceMarkers();
+  if (!globalMode && !elements.card.classList.contains("is-visible")) {
+    if (selectedPlaceKey && elements.placePanel.classList.contains("is-visible")) {
+      selectPlace(selectedPlaceKey);
+    } else if (!selectedPlaceKey) {
+      renderOverview(false);
+    }
+  }
+  if (!hasBackend && elements.corpusPanel.classList.contains("is-visible")) renderCorpus();
+}
+loadEnrichment();
