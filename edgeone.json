@@ -1,0 +1,4 @@
+{
+  "buildCommand": "npm ci --omit=dev && node scripts/build-static.mjs",
+  "outputDirectory": "./dist"
+}

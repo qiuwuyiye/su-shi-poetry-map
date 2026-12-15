@@ -15,6 +15,7 @@ corpus.db
 # Local screenshots and generated artwork
 render-*.png
 generated-assets/
+dist/
 
 # Local environment and credentials
 .env

@@ -2,9 +2,12 @@ import { poems as curatedPoems } from "./.source/su-shi-chronicle/src/data/poems
 import { places as lifePlaces } from "./.source/su-shi-chronicle/src/data/places.js";
 import { interpretPoem, inferLifeSituations, splitSentences, getContextChips, historicalBackgroundSections } from "./poem-interpreter.js";
 
-const enrichedCorpus = await fetch("/enriched-poems.json").then((response) =>
+const enrichedCorpus = await fetch("./enriched-poems.json").then((response) =>
   response.json()
 );
+const hasBackend = await fetch("/api/stats", { cache: "no-store" })
+  .then((response) => response.ok && (response.headers.get("content-type") || "").includes("application/json"))
+  .catch(() => false);
 const detailedPoems = window.POEMS || [];
 const placeMeta = new Map(lifePlaces.map((place) => [place.id, place]));
 const markerByPlace = new Map();
@@ -256,9 +259,12 @@ const map = L.map("map", {
 L.control.zoom({ position: "bottomright" }).addTo(map);
 const globalMarkerLayer = L.layerGroup().addTo(map);
 
-const baseTiles = L.tileLayer("/tiles/{z}/{x}/{y}.png", {
+const tileTemplate = hasBackend
+  ? "/tiles/{z}/{x}/{y}.png"
+  : "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}";
+const baseTiles = L.tileLayer(tileTemplate, {
   maxZoom: 19,
-  attribution: '&copy; OpenStreetMap contributors · Esri fallback'
+  attribution: '&copy; OpenStreetMap contributors · Esri World Topo'
 });
 baseTiles.on("load", () => elements.mapError.classList.remove("is-visible"));
 baseTiles.on("tileerror", () => elements.mapError.classList.add("is-visible"));
@@ -387,6 +393,18 @@ function globalQueryParams() {
 
 async function loadGlobalPlaces({ fit = true } = {}) {
   if (!globalMode) return;
+  if (!hasBackend) {
+    globalPlaces = [];
+    globalMarkerLayer.clearLayers();
+    selectedGlobalPlaceId = null;
+    elements.context.innerHTML = `
+      <span class="context-overline">静态托管版 · 苏轼专题</span>
+      <strong>点击「宋」返回苏轼 363 篇地图行旅</strong>
+      <span>跨朝代 76 万篇 SQLite 总库检索需运行本地或容器后端 serve_demo.py</span>
+    `;
+    elements.hint.classList.add("is-hidden");
+    return;
+  }
   const requestId = ++globalPlaceRequestId;
   const response = await fetch(`/api/places?${globalQueryParams()}`);
   const payload = await response.json();
@@ -726,12 +744,42 @@ async function renderCorpus({ append = false } = {}) {
     corpusOffset = 0;
     elements.corpusResults.replaceChildren();
   }
+  const query = elements.corpusSearch.value.trim();
+  if (!hasBackend) {
+    if (currentDynasty !== "song" || (selectedAuthor && selectedAuthor !== "苏轼")) {
+      corpusTotal = 0;
+      elements.corpusCount.textContent =
+        "静态托管版内置苏轼全集 3,165 篇；跨朝代 763,547 篇总库检索需运行本地或容器后端 serve_demo.py。";
+      elements.corpusMore.hidden = true;
+      if (globalMode && !append) loadGlobalPlaces();
+      return;
+    }
+    const matched = enrichedCorpus.poems.filter((item) => {
+      if (corpusType !== "全部" && item.type !== corpusType) return false;
+      if (!query) return true;
+      return item.title.includes(query) || (item.lines || []).some((line) => line.includes(query));
+    });
+    corpusTotal = matched.length;
+    const page = matched.slice(corpusOffset, corpusOffset + 40).map((item) => ({
+      id: item.id,
+      title: item.title,
+      author: "苏轼",
+      dynasty_raw: "宋",
+      genre: item.type === "词" ? "ci" : "shi",
+      body: (item.lines || []).join("\n")
+    }));
+    elements.corpusResults.append(...page.map(corpusItem));
+    corpusOffset += page.length;
+    elements.corpusCount.textContent = `宋 · 苏轼全集 · ${corpusTotal.toLocaleString()} 篇（静态版）`;
+    elements.corpusMore.hidden = corpusOffset >= corpusTotal;
+    if (globalMode && !append) loadGlobalPlaces();
+    return;
+  }
   const params = new URLSearchParams({
     dynasty: currentDynasty,
     limit: "40",
     offset: String(corpusOffset)
   });
-  const query = elements.corpusSearch.value.trim();
   if (query) params.set("q", query);
   if (selectedAuthor) params.set("author", selectedAuthor);
   if (genreKeys[corpusType]) params.set("genre", genreKeys[corpusType]);
@@ -754,6 +802,28 @@ async function renderCorpus({ append = false } = {}) {
 }
 
 async function loadAuthorSuggestions() {
+  if (!hasBackend) {
+    const q = elements.authorSearch.value.trim();
+    const items = !q || "苏轼".includes(q)
+      ? [{ name: "苏轼", poem_count: enrichedCorpus.poems.length }]
+      : [];
+    elements.authorSuggestions.replaceChildren(
+      ...items.map((author) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.innerHTML = `<span>${author.name}</span><small>${author.poem_count.toLocaleString()} 篇</small>`;
+        button.addEventListener("click", () => {
+          selectedAuthor = author.name;
+          elements.authorSearch.value = author.name;
+          elements.authorSuggestions.replaceChildren();
+          updateCollectionHeader();
+          renderCorpus();
+        });
+        return button;
+      })
+    );
+    return;
+  }
   const requestId = ++authorRequestId;
   const params = new URLSearchParams({
     dynasty: currentDynasty,
